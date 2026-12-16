@@ -65,21 +65,22 @@ class WebosSdk {
 
   /// External webOS version segment for the artifacts path (env override, else codename map).
   String get platformVersion {
-    final String number =
+    final String raw =
         _platformVersion.isNotEmpty ? _platformVersion : (_platformVersionByCodeName[_platformCodeName] ?? '');
-    return number.isEmpty ? _platformCodeName : 'webos$number';
+    if (raw.isEmpty) {
+      return _platformCodeName;
+    }
+    // WEBOS_PLATFORM_VERSION may be provided either as a bare number ("26")
+    // or already prefixed ("webos26") depending on the NDK build environment.
+    // Normalize so the "webos" prefix is applied exactly once.
+    return raw.startsWith('webos') ? raw : 'webos$raw';
   }
 
   String get targetCCompiler => '$targetCompilerTriple-clang';
   String get targetCXXCompiler => '$targetCompilerTriple-clang++';
 
-  static const _defaultRequiredACG = <String>[
-    'lunabus.query',
-    'application.launcher',
-    'settings.query',
-    'systemconfig.query',
-    'tts.operation',
-  ];
+  // webOS27: ACG defaults cleared (wall ae8b668)
+  static const _defaultRequiredACG = <String>[];
 
   Future<bool> package(
     Directory workingDirectory, {

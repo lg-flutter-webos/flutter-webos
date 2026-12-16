@@ -4,6 +4,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' as io;
+
 import 'package:flutter_tools/src/base/common.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
@@ -19,6 +23,7 @@ import 'package:flutter_tools/src/project.dart';
 import 'package:flutter_tools/src/runner/flutter_command.dart';
 import 'package:process/process.dart';
 
+import 'webos_artifacts_table.dart';
 import 'webos_sdk.dart';
 
 mixin WebosRequiredArtifacts on FlutterCommand {
@@ -97,8 +102,8 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
   final Platform _platform;
   final ProcessUtils _processUtils;
 
-  @override
-  String? get version {
+  /// Upstream Flutter engine hash in bin/internal/engine.version.
+  String? get engineVersion {
     final File versionFile = globals.fs
         .directory(Cache.flutterRoot)
         .parent
@@ -109,24 +114,123 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
   }
 
   String get shortVersion {
-    if (version == null) {
+    final String? engine = engineVersion;
+    if (engine == null) {
       throwToolExit('Failed to get the short revision of the webOS engine artifact.');
     }
-
-    if (version!.length >= 10) {
-      return version!.substring(0, 10);
-    }
-    return version!;
+    return engine.length >= 10 ? engine.substring(0, 10) : engine;
   }
 
-  String? get artifactsVersion {
-    final File mVersionFile = globals.fs
-        .directory(Cache.flutterRoot)
-        .parent
-        .childDirectory('bin')
-        .childDirectory('internal')
-        .childFile('webos-artifacts.version');
-    return mVersionFile.existsSync() ? mVersionFile.readAsStringSync().trim() : '0';
+  /// NDK major.minor of the active webOS NDK (WEBOS_NDK_VERSION), e.g. 11.4.
+  String? get ndkLine => ndkMajorMinor(webosSdk?.ndkVersion ?? '');
+
+  /// Tag of the artifacts taken by the last update in this run.
+  String? _resolvedTag;
+
+  /// NDK warning found while reading the table. It is printed when the
+  /// command finishes (shutdown hook), so it is the last message and is not
+  /// hidden by the download progress or the build output.
+  String? _pendingWarning;
+  bool _warningHookAdded = false;
+
+  void _deferWarning(String? warning) {
+    _pendingWarning = warning;
+    if (warning == null || _warningHookAdded) {
+      return;
+    }
+    _warningHookAdded = true;
+    globals.shutdownHooks.addShutdownHook(() {
+      final String? pending = _pendingWarning;
+      _pendingWarning = null;
+      if (pending != null) {
+        _logger.printWarning(pending);
+      }
+    });
+  }
+
+  /// The artifacts tag (e.g. 6b182d2c75-11.4-1). It is written to the stamp
+  /// file (bin/cache/webos-sdk.stamp) after a download.
+  ///
+  /// Before a download the stamped tag is kept if it is for this engine and
+  /// the NDK major.minor in use, so commands do not read the version table.
+  /// Otherwise a value that matches no stamp is returned, so the artifacts
+  /// are downloaded again. A newer build of the same engine and NDK
+  /// major.minor is taken by `flutter-webos precache -f`.
+  @override
+  String? get version {
+    if (_resolvedTag != null) {
+      return _resolvedTag;
+    }
+    final String? engine = engineVersion;
+    if (engine == null) {
+      return null;
+    }
+    final String? line = ndkLine;
+    final String? stamp = cache.getStampFor(stampName);
+    if (line != null && isStampForLine(stamp, engine, line)) {
+      return stamp;
+    }
+    return '$shortVersion-${line ?? 'unknown'}-?';
+  }
+
+  /// URL of the artifacts version table (versions.json).
+  String get artifactsTableUrl {
+    final String? overrideUrl = _platform.environment['WEBOS_ARTIFACTS_TABLE_URL'];
+    if (overrideUrl == null) {
+      return 'https://raw.githubusercontent.com/lg-flutter-webos/artifacts/main/versions.json';
+    }
+    try {
+      Uri.parse(overrideUrl);
+    } on FormatException catch (err) {
+      throwToolExit('"WEBOS_ARTIFACTS_TABLE_URL" contains an invalid URI:\n$err');
+    }
+    return overrideUrl;
+  }
+
+  String _requireNdkLine() {
+    final String? line = ndkLine;
+    if (line == null) {
+      throwToolExit(
+        'Failed to read the webOS NDK version (WEBOS_NDK_VERSION="${webosSdk?.ndkVersion ?? ''}"). '
+        'Set WEBOS_FLUTTER_NDK_ENV to the environment-setup file of a webOS NDK.',
+      );
+    }
+    return line;
+  }
+
+  /// Reads the version table and picks the tag for this engine and NDK.
+  Future<String> _resolveArtifactsTag(String ndk) async {
+    final String url = artifactsTableUrl;
+    final Status status = _logger.startProgress('Reading webOS artifacts table...');
+    Object? table;
+    try {
+      final client = io.HttpClient()..connectionTimeout = const Duration(seconds: 30);
+      try {
+        final io.HttpClientRequest request = await client.getUrl(Uri.parse(url));
+        final io.HttpClientResponse response = await request.close().timeout(const Duration(seconds: 60));
+        final String body = await response.transform(utf8.decoder).join();
+        if (response.statusCode != io.HttpStatus.ok) {
+          throwToolExit('Failed to read the webOS artifacts table $url: HTTP ${response.statusCode}.');
+        }
+        table = jsonDecode(body);
+      } finally {
+        client.close(force: true);
+      }
+    } on io.SocketException catch (err) {
+      throwToolExit('Failed to read the webOS artifacts table $url: $err');
+    } on io.HttpException catch (err) {
+      throwToolExit('Failed to read the webOS artifacts table $url: $err');
+    } on TimeoutException catch (err) {
+      throwToolExit('Failed to read the webOS artifacts table $url: $err');
+    } on FormatException catch (err) {
+      throwToolExit('The webOS artifacts table $url is not valid JSON: ${err.message}');
+    } finally {
+      status.stop();
+    }
+    final ArtifactsRelease release = selectArtifactsRelease(table, engineVersion!, ndk, source: url);
+    _logger.printTrace('webOS artifacts table $url: ${release.tag} (ndk ${release.ndk.join(', ')})');
+    _deferWarning(ndkMismatchWarning(webosSdk?.ndkVersion ?? '', release));
+    return release.tag;
   }
 
   /// See: [Cache.storageBaseUrl] in `cache.dart`
@@ -161,6 +265,11 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
         <String>['webos', 'common'],
       ];
 
+  /// webos-common is downloaded in addition to the binary dirs, so count it
+  /// in the progress total ([1/4] ... [4/4]).
+  @override
+  int get downloadCount => getBaseBinaryDirs().length + super.downloadCount;
+
   @override
   List<String> getLicenseDirs() => const <String>[];
 
@@ -174,10 +283,14 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
     OperatingSystemUtils operatingSystemUtils,
   ) async {
     final String? localEnginePath = _platform.environment['WEBOS_ENGINE_LOCAL_PATH'];
-    final String platformVersion = webosSdk!.platformVersion;
-    // GitHub releases expose assets under a single tag, not nested folders.
-    final releaseTag = '$shortVersion-$platformVersion-$artifactsVersion';
-    final downloadUrl = '$engineBaseUrl/$releaseTag';
+    final String ndk = _requireNdkLine();
+    final localTag = '$shortVersion-$ndk-$kLocalArtifactsBuild';
+
+    // Read the table before cleaning, so a network error keeps the cache.
+    String? releaseTag;
+    if (localEnginePath == null) {
+      releaseTag = await _resolveArtifactsTag(ndk);
+    }
 
     cleanWebosCache();
 
@@ -189,8 +302,14 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
     _logger.printTrace('Download Local ARTIFACTS :$successCount');
     // Success downloading all the requires file
     if (successCount == 2) {
+      _resolvedTag = localTag;
       return;
     }
+
+    releaseTag ??= await _resolveArtifactsTag(ndk);
+    _logger.printStatus('webOS artifacts $releaseTag');
+    // GitHub releases expose assets under a single tag, not nested folders.
+    final downloadUrl = '$engineBaseUrl/$releaseTag';
 
     for (final List<String> toolsDir in getBaseBinaryDirs()) {
       final String cacheDirPrefix = toolsDir[0];
@@ -209,6 +328,7 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
     // webos-common file is missing in local path
     // and got file from remote
     if (successCount == 1) {
+      _resolvedTag = localTag;
       return;
     }
 
@@ -222,6 +342,7 @@ class WebosEngineArtifacts extends EngineCachedArtifact {
         location.childDirectory(cacheDir),
       );
     }
+    _resolvedTag = releaseTag;
   }
 
   Future<int> _downloadArtifactsFromLocal(

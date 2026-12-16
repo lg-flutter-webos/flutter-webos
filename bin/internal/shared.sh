@@ -90,6 +90,8 @@ function update_flutter_webos() {
         >&2 echo "Error: Unable to 'pub upgrade' flutter-webos."
         exit 1
       }
+      # pub keeps pubspec.lock untouched when nothing changed.
+      touch "$ROOT_DIR/pubspec.lock"
     fi
 
     echo "Compiling flutter-webos..."

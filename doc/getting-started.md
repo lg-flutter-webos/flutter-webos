@@ -20,7 +20,7 @@ Flutter for webOS development is supported on **Linux (Ubuntu)** only.
 
 ### Target Device
 
-Flutter for webOS supports webOS TV starting at **webOS 26 Re:New**. Developer Mode must be enabled on the TV before deploying apps.
+Flutter for webOS supports webOS TV on **webOS 26 media or above**. Developer Mode must be enabled on the TV before deploying apps.
 
 ## Set up the environment
 
@@ -48,7 +48,7 @@ sudo apt-get install curl unzip cmake pkg-config file libgtk-3-0 libgtk-3-dev gi
 
 ### 2. Install the flutter-webOS SDK
 
-Clone the SDK repository, then set the flutter-webOS SDK path, engine base URL, and webOS NDK. You must re-run the following `export` commands every time you start a new terminal session.
+Clone the SDK repository, then set the flutter-webOS SDK path and webOS NDK. You must re-run the following `export` commands every time you start a new terminal session.
 
 #### Step 1: Clone the SDK Repository
 
@@ -63,12 +63,13 @@ cd flutter-webos
 export PATH="$PATH:$(pwd)/bin"
 ```
 
-#### Step 3: (Optional) Override the Engine Base URL
+#### Step 3: (Optional) Override the download locations
 
-flutter-webos downloads the Flutter engine binaries during the build process. By default it fetches them from the public release host, so no setup is required. Set this variable only if you need to point at a different release source.
+flutter-webos reads a version table to find the webOS engine binaries that match your SDK and NDK, then downloads them. Both locations have built-in defaults, so you do not need to set anything. Set these variables only when you use a different server or a local copy:
 
 ```bash
-export WEBOS_ENGINE_BASE_URL="https://github.com/lg-flutter-webos/artifacts/releases/download"
+export WEBOS_ARTIFACTS_TABLE_URL="<URL of versions.json>"   # version table
+export WEBOS_ENGINE_BASE_URL="<base URL of the engine artifacts>"
 ```
 
 #### Step 4: Install webOS CLI
@@ -88,9 +89,14 @@ Download and run the NDK installer:
 ```bash
 mkdir -p NDK
 cd NDK
-wget https://github.com/lg-flutter-webos/ndk/releases/download/11.2.0/webos-ndk-flutter-starfish-x86_64-ca9v1-11.2.0.sh
-./webos-ndk-flutter-starfish-x86_64-ca9v1-11.2.0.sh -y
+wget https://github.com/lg-flutter-webos/ndk/releases/download/12.0.0/webos-ndk-flutter-starfish-x86_64-ca9v1-12.0.0.sh
+chmod +x webos-ndk-flutter-starfish-x86_64-ca9v1-12.0.0.sh
+./webos-ndk-flutter-starfish-x86_64-ca9v1-12.0.0.sh -y
 ```
+
+> For other NDK versions (for example, webOS 26), check the supported NDK versions in the [artifacts version table](https://github.com/lg-flutter-webos/artifacts#versions) and use the matching installer.
+
+> To keep several NDKs side by side, install each into its own directory with `-d <install dir>` and point `WEBOS_FLUTTER_NDK_ENV` to the `environment-setup-*` file in that directory.
 
 Specify the path for the NDK environment setup script:
 
@@ -112,6 +118,8 @@ Each time you wish to use the SDK in a new shell session, you need to source the
 flutter-webos precache
 ```
 
+> The engine binaries depend on the NDK version. After switching to a different NDK, run `flutter-webos precache -f` to download the matching binaries again.
+
 ### 3. Verify Installation
 
 Run the following commands to confirm all components are configured correctly.
@@ -124,11 +132,11 @@ flutter-webos --version
 
 Example output:
 ```
-Flutter 3.38.10 • webOS artifacts 1
-Framework • revision c6f67dede3 • 2026-02-10 11:05:04 -0800
-Engine • revision cafcda5721
-Tools • Dart 3.10.9 • DevTools 2.51.1
-Tools • flutter-webos revision (d2d4256)
+Flutter 3.47.9 • webOS artifacts c197ca5199-12.0-3
+Framework • revision c197ca5199 • 2026-10-29 10:10:20 -0400
+Engine • revision 89c39edfdf
+Tools • Dart 3.13.7 • DevTools 2.60.0
+Tools • flutter-webos revision (5b759f5)
 ```
 
 **Run Doctor:**
@@ -146,6 +154,18 @@ For webOS development, the following three items must show `[✓]`:
 ```
 
 > The `webOS toolchain` section also displays the NDK `DISTRO_VERSION`. Other items such as Android toolchain, Chrome, or Android Studio are not required for webOS development and can be ignored.
+
+### 4. Upgrading from 3.38.10
+
+Flutter 3.47.9 does not support webOS NDK 11.2.0. Install a supported NDK ([Step 5](#step-5-install-and-set-the-path-for-webos-ndk)), then run:
+
+```bash
+cd flutter-webos
+git pull
+export WEBOS_FLUTTER_NDK_ENV="<environment-setup-* file of the new NDK>"
+. $WEBOS_FLUTTER_NDK_ENV
+flutter-webos precache -f
+```
 
 ## Device Setup
 
@@ -346,13 +366,36 @@ flutter-webos provides a set of webOS-specific plugins, each targeting a specifi
 
 Available plugins are listed in the [plugins repository](https://github.com/lg-flutter-webos/plugins).
 
+### Plugin NDK requirements
+
+A plugin can declare the webOS NDK versions it supports with `supportedNdk` in its `pubspec.yaml`:
+
+```yaml
+flutter:
+  plugin:
+    platforms:
+      webos:
+        supportedNdk: ">=11.4.0"
+```
+
+If your NDK is outside that range, commands that resolve plugins (such as `flutter-webos pub get`, `build`, and `run`) print a warning at the end:
+
+```
+Warning: Some plugins do not support the webOS NDK in use (11.2.0):
+  - webos_navigation supports webOS NDK >=11.4.0
+These plugins may not work as expected.
+Use a webOS NDK that these plugins support and set WEBOS_FLUTTER_NDK_ENV to it.
+```
+
+The build continues, but the listed plugins may not work. Plugins without `supportedNdk` are not checked.
+
 ## ACG (Access Control Group)
 
 webOS TV enforces access control on all Luna Service API calls through **ACG**. Each Luna Service method belongs to one or more ACG groups, and your app must be granted access to the relevant groups before it can call those APIs. Without the correct ACG setup, Luna Service calls will be rejected at runtime regardless of the implementation.
 
 When building your Flutter app with `flutter-webos build`, the default ACG permissions required for basic app functionality are automatically included in the package. If your app needs to call additional Luna Service APIs beyond the defaults, you must declare the required ACG groups in your app's configuration.
 
-To use Luna Service APIs in your Flutter app, you need to declare the required ACG groups in your app's configuration. The ACG configuration files must be included in the webOS project structure before building.
+The ACG configuration files must be included in the webOS project structure before building.
 
 **Step 1:** Identify the ACG group required for the Luna Service API you want to call. You can find the ACG group information in the [ACG Guide](https://dv.webostv.developer.lge.com/develop/guides/acg-guide).
 

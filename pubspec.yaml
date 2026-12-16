@@ -20,6 +20,7 @@ dependencies:
   package_config:
   path:
   process:
+  pub_semver:
   xml:
   yaml:
 
@@ -27,4 +28,4 @@ dev_dependencies:
   test:
 
 dependency_overrides:
-  meta: 1.16.0
+  meta: 1.18.0

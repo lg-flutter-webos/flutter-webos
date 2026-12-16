@@ -66,14 +66,16 @@ class WebosFlutterVersion implements FlutterVersion {
     required this.baseVersion,
   });
 
-  String get embedderVersion {
-    final File mVersionFile = globals.fs
+  /// Tag of the downloaded webOS artifacts (e.g. 6b182d2c75-11.4-1), read
+  /// from the stamp written by precache (bin/cache/webos-sdk.stamp).
+  String get webosArtifacts {
+    final File stamp = globals.fs
         .directory(flutterRoot)
-        .parent
         .childDirectory('bin')
-        .childDirectory('internal')
-        .childFile('webos-artifacts.version');
-    return mVersionFile.existsSync() ? mVersionFile.readAsStringSync().trim() : '0';
+        .childDirectory('cache')
+        .childFile('webos-sdk.stamp');
+    final String tag = stamp.existsSync() ? stamp.readAsStringSync().trim() : '';
+    return tag.isEmpty ? 'not downloaded' : tag;
   }
 
   String? _webosFrameworkRev;
@@ -101,7 +103,7 @@ class WebosFlutterVersion implements FlutterVersion {
   String toString() {
     // First line is the webOS identity; the rest is delegated to upstream.
     final webosText =
-        'flutter-webos revision ($webosFrameworkRev) • webOS artifacts $embedderVersion';
+        'flutter-webos revision ($webosFrameworkRev) • webOS artifacts $webosArtifacts';
     return '$webosText\n$baseVersion';
   }
 
@@ -129,6 +131,11 @@ class WebosFlutterVersion implements FlutterVersion {
   }
 
   @override
+  void deleteVersionFile() {
+    baseVersion.deleteVersionFile();
+  }
+
+  @override
   String getVersionString({bool redactUnknownBranches = false}) {
     return baseVersion.getVersionString(redactUnknownBranches: redactUnknownBranches);
   }
@@ -137,7 +144,7 @@ class WebosFlutterVersion implements FlutterVersion {
   Map<String, Object> toJson() {
     return <String, Object>{
       ...baseVersion.toJson(),
-      'webosArtifactsVersion': embedderVersion,
+      'webosArtifacts': webosArtifacts,
       'webosFlutterRevision': webosFrameworkRev,
     };
   }

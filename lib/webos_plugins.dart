@@ -27,6 +27,8 @@ import 'package:path/path.dart' as path;
 import 'package:yaml/yaml.dart';
 
 import 'webos_cmake_project.dart';
+import 'webos_plugin_ndk.dart';
+import 'webos_sdk.dart';
 
 /// Source: [LinuxPlugin] in `platform_plugins.dart`
 class WebosPlugin extends PluginPlatform implements NativeOrDartPlugin {
@@ -38,10 +40,12 @@ class WebosPlugin extends PluginPlatform implements NativeOrDartPlugin {
     this.ffiPlugin,
     this.defaultPackage,
     this.dependencies,
+    this.supportedNdk,
   }) : assert(pluginClass != null ||
             dartPluginClass != null ||
             (ffiPlugin ?? false) ||
-            defaultPackage != null);
+            defaultPackage != null ||
+            supportedNdk != null);
 
   factory WebosPlugin.fromYaml(
       String name, Directory directory, YamlMap yaml, List<String> dependencies) {
@@ -58,17 +62,26 @@ class WebosPlugin extends PluginPlatform implements NativeOrDartPlugin {
         dartPluginClass: yaml[kDartPluginClass] as String?,
         ffiPlugin: yaml[kFfiPlugin] as bool?,
         defaultPackage: yaml[kDefaultPackage] as String?,
-        dependencies: dependencies);
+        dependencies: dependencies,
+        supportedNdk: yaml[kSupportedNdk]?.toString());
   }
 
+  /// A webos section with only [kSupportedNdk] is also valid: it declares
+  /// the NDK requirement of a plugin whose webOS side is built into the
+  /// embedder (e.g. custom_mouse_cursor), with nothing to register.
   static bool validate(YamlMap yaml) {
     return yaml[kPluginClass] is String ||
         yaml[kDartPluginClass] is String ||
         yaml[kFfiPlugin] == true ||
-        yaml[kDefaultPackage] is String;
+        yaml[kDefaultPackage] is String ||
+        yaml[kSupportedNdk] != null;
   }
 
   static const kConfigKey = 'webos';
+
+  /// The webOS NDK versions the plugin supports, as a version constraint
+  /// (e.g. ">=11.4.0"). Optional; see [pluginNdkWarnings].
+  static const kSupportedNdk = 'supportedNdk';
 
   final String name;
   final Directory directory;
@@ -77,6 +90,7 @@ class WebosPlugin extends PluginPlatform implements NativeOrDartPlugin {
   final List<String>? dependencies;
   final bool? ffiPlugin;
   final String? defaultPackage;
+  final String? supportedNdk;
 
   @override
   bool hasMethodChannel() => pluginClass != null;
@@ -209,11 +223,38 @@ Future<void> ensureReadyForWebosTooling(FlutterProject project) async {
   await injectWebosPlugins(project);
 }
 
+/// Warnings printed once at the end of the command (after the build output).
+final _pendingNdkWarnings = <String>{};
+var _ndkWarningHookAdded = false;
+
+/// Warns, at the end of the command, about plugins whose supportedNdk does not
+/// allow the webOS NDK in use. Plugins without supportedNdk and an unknown
+/// NDK are not reported.
+void _checkSupportedNdk(List<WebosPlugin> plugins) {
+  final declared = <String, String>{
+    for (final WebosPlugin plugin in plugins)
+      if (plugin.supportedNdk != null) plugin.name: plugin.supportedNdk!,
+  };
+  if (declared.isEmpty) {
+    return;
+  }
+  _pendingNdkWarnings.addAll(pluginNdkWarnings(declared, webosSdk?.ndkVersion ?? ''));
+  if (_pendingNdkWarnings.isEmpty || _ndkWarningHookAdded) {
+    return;
+  }
+  _ndkWarningHookAdded = true;
+  globals.shutdownHooks.addShutdownHook(() {
+    _pendingNdkWarnings.forEach(globals.logger.printWarning);
+    _pendingNdkWarnings.clear();
+  });
+}
+
 /// See: [refreshPluginsList] in `flutter_plugins.dart`
 Future<void> refreshWebosPluginsList(FlutterProject project) async {
   final List<WebosPlugin> plugins = await findWebosPlugins(project);
   // Sort the plugins by name to keep ordering stable in generated files.
   plugins.sort((WebosPlugin left, WebosPlugin right) => left.name.compareTo(right.name));
+  _checkSupportedNdk(plugins);
   // TODO(franciscojma): Remove once migration is complete.
   // Write the legacy plugin files to avoid breaking existing apps.
   final bool legacyChanged = _writeWebosFlutterPluginsListLegacy(project, plugins);

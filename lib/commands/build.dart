@@ -23,12 +23,24 @@ import '../webos_sdk.dart';
 class WebosBuildCommand extends BuildCommand {
   WebosBuildCommand({bool verboseHelp = false})
       : super(
+          artifacts: globals.artifacts!,
+          cache: globals.cache,
           fileSystem: globals.fs,
+          flutterVersion: globals.flutterVersion,
           buildSystem: globals.buildSystem,
           osUtils: globals.os,
           verboseHelp: verboseHelp,
           androidSdk: globals.androidSdk,
           logger: globals.logger,
+          config: globals.config,
+          platform: globals.platform,
+          processUtils: globals.processUtils,
+          processManager: globals.processManager,
+          fileSystemUtils: globals.fsUtils,
+          templateRenderer: globals.templateRenderer,
+          terminal: globals.terminal,
+          plistParser: globals.plistParser,
+          xcode: globals.xcode,
         ) {
     addSubcommand(BuildPackageCommand(verboseHelp: verboseHelp));
   }

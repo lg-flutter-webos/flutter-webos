@@ -29,6 +29,6 @@ class WebosAnalyzeCommand extends AnalyzeCommand with WebosExtension {
               git: globals.git,
             ),
           ],
-          suppressAnalytics: globals.flutterUsage.suppressAnalytics,
+          suppressAnalytics: !globals.analytics.okToSend,
         );
 }

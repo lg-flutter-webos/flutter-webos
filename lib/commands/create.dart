@@ -32,7 +32,7 @@ class WebosCreateCommand extends CreateCommand {
   WebosCreateCommand({super.verboseHelp});
 
   @override
-  void addPlatformsOptions({String? customHelp}) {
+  void addPlatformsOptions({String? customHelp, required Map<String, String> allowedHelp}) {
     argParser.addMultiOption(
       'platforms',
       help: customHelp,
